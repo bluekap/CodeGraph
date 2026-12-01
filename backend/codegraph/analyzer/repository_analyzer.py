@@ -2,7 +2,7 @@
 Main repository analyzer orchestrating all analysis components
 """
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 from collections import defaultdict
 
 from codegraph.analyzer.git_handler import GitHandler
@@ -22,18 +22,22 @@ class RepositoryAnalyzer:
     async def analyze_repository(
         self,
         repo_url: str,
-        max_files: int = 100,
+        max_files: Optional[int] = None,
         include_tests: bool = False,
-        file_pattern: str = "*"
+        file_pattern: str = "*",
+        include: Optional[Sequence[str]] = None,
+        exclude: Optional[Sequence[str]] = None,
     ) -> Tuple[List[NodeData], List[EdgeData], RepositoryMetrics]:
         """
         Analyze a GitHub repository and return graph data
         
         Args:
             repo_url: GitHub repository URL
-            max_files: Maximum files to analyze
+            max_files: Maximum files to analyze (None or <= 0 = unlimited)
             include_tests: Include test files
-            file_pattern: Glob pattern for files to analyze
+            file_pattern: Legacy glob pattern every file must match
+            include: Include globs (repo-relative POSIX paths, ``**`` supported)
+            exclude: Exclude globs (same semantics)
             
         Returns:
             Tuple of (nodes, edges, metrics)
@@ -42,9 +46,16 @@ class RepositoryAnalyzer:
             # Clone repository
             repo_path = self.git_handler.clone_repository(repo_url)
             
-            source_suffixes = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte'}
-            source_files = self.git_handler.get_source_files(max_files, include_tests, file_pattern)
-            source_files = [file for file in source_files if file.suffix.lower() in source_suffixes]
+            source_files = self.git_handler.get_source_files(
+                max_files=max_files,
+                include_tests=include_tests,
+                pattern=file_pattern,
+                include=include,
+                exclude=exclude,
+                suffixes=DependencyParser.SOURCE_SUFFIXES,
+            )
+            total_discovered = self.git_handler.total_files_discovered
+            files_selected = len(source_files)
             
             if not source_files:
                 raise ValueError("No supported source files found in repository")
@@ -130,7 +141,11 @@ class RepositoryAnalyzer:
                 avg_complexity=round(repo_stats['avg_complexity'], 2),
                 max_complexity=round(repo_stats['max_complexity'], 2),
                 languages=dict(language_counts),
-                most_connected=[file for file, _ in most_connected]
+                most_connected=[file for file, _ in most_connected],
+                total_files_discovered=total_discovered,
+                files_analyzed=files_selected,
+                truncated=files_selected < total_discovered,
+                max_files=max_files if max_files and max_files > 0 else None,
             )
             
             return nodes_data, edges_data, metrics
