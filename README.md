@@ -80,10 +80,31 @@ codegraph analyze .
 *This will create the `.agents/codegraph/` folder and populate it with Markdown artifacts.*
 
 ### 🎯 2. Targeted Analysis
-If you only want to analyze specific folders (like `src` and `ui`):
+If you only want to analyze specific folders (like `src` and `ui`), pass include globs with `--files`.
+The flag is repeatable and also accepts comma-separated globs:
 ```bash
-codegraph analyze . --files "src/**/*"
+codegraph analyze . --files "src/**/*" --files "ui/**/*.tsx"
+codegraph analyze . --files "src/**/*,ui/**/*.tsx"
 ```
+Use `--exclude` (same syntax) to skip paths:
+```bash
+codegraph analyze . --files "src/**/*" --exclude "src/legacy/**" --exclude "*.d.ts"
+```
+Glob rules (matched against repo-relative POSIX paths):
+- `*` and `?` never cross `/`; `**` matches any number of directories, so `src/**/*` matches both `src/a.py` and `src/x/y/z.py`.
+- A glob without `/` (e.g. `*.tsx` or `generated`) matches any single path segment, like `.gitignore`.
+- A glob naming a directory (`src/ui` or `src/ui/`) covers everything beneath it.
+
+Regardless of filters, only supported source files (`.py`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.vue`, `.svelte`) are analyzed. Directories such as `node_modules`, `venv`/`env`/`.venv`, `build`, `dist`, `__pycache__` and `.git` are skipped by whole directory name, as are test directories (`tests`, `test`, `__tests__`) and test files (`test_*.py`, `*_test.py`, `*.test.js|ts|jsx|tsx`, `*.spec.*`).
+
+### 📏 Limiting File Count
+By default every eligible file is analyzed. To cap very large repositories, use `--max-files` (`0` = unlimited, the default):
+```bash
+codegraph analyze . --max-files 500
+```
+When the cap applies, files are chosen deterministically (non-generated and shallower paths first, then alphabetically), the CLI prints a warning, and `context.md` records `Files analyzed: N of M (truncated by --max-files)`.
+
+The cache is only reused when `--files`, `--exclude` and `--max-files` match the run that produced it.
 
 ### 🔄 3. Force Regeneration
 If you want to skip the git-hash cache and force CodeGraph to parse everything again:
@@ -103,6 +124,7 @@ Quickly check if the artifacts in `.agents/codegraph/` are up-to-date with your 
 ```bash
 codegraph validate .
 ```
+Exits with status `0` when the cache is valid and `1` when it is stale or missing, so it can be used in scripts and CI. `analyze` and `export` also exit non-zero on failure. Pass `--output-dir` to `validate`/`export` if you used a custom one with `analyze`.
 
 ### 📤 6. Export Data
 If you want to export the raw data to `stdout` or a specific file format (JSON, Markdown, or Mermaid) without writing to the `.agents/` directory:

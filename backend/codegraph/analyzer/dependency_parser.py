@@ -80,17 +80,24 @@ class DependencyParser:
                         'docstring': "",
                         'methods': []
                     })
-            for fn_name in self.JS_EXPORT_RE.findall(content):
+            for fn_match in self.JS_EXPORT_RE.finditer(content):
+                fn_name = fn_match.group(1)
+                params = self._js_params_after(content, fn_match.end(), self.JS_PARAMS_RE)
                 symbols['functions'].append({
                     'name': fn_name,
                     'docstring': "",
-                    'args': []
+                    'args': [],
+                    'signature': f"{fn_name}({params if params is not None else '...'})",
                 })
-            for fn_name in self.JS_FUNCTION_RE.findall(content):
+            for fn_match in self.JS_FUNCTION_RE.finditer(content):
+                fn_name = fn_match.group(1)
+                # The regex already consumed the opening paren.
+                params = self._js_params_after(content, fn_match.end(), self.JS_ARROW_PARAMS_RE)
                 symbols['functions'].append({
                     'name': fn_name,
                     'docstring': "",
-                    'args': []
+                    'args': [],
+                    'signature': f"{fn_name}({params if params is not None else '...'})",
                 })
             return symbols
         
@@ -102,23 +109,18 @@ class DependencyParser:
                     methods = []
                     for child in node.body:
                         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            methods.append({
-                                'name': child.name,
-                                'docstring': ast.get_docstring(child) or "",
-                                'args': [arg.arg for arg in child.args.args]
-                            })
-                    
+                            methods.append(self._python_function_symbol(child))
+
                     symbols['classes'].append({
                         'name': node.name,
                         'docstring': ast.get_docstring(node) or "",
-                        'methods': methods
+                        'methods': methods,
+                        'bases': [self._unparse(base) for base in node.bases]
+                        + [self._unparse(kw) for kw in node.keywords],
+                        'decorators': [self._unparse(d) for d in node.decorator_list],
                     })
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    symbols['functions'].append({
-                        'name': node.name,
-                        'docstring': ast.get_docstring(node) or "",
-                        'args': [arg.arg for arg in node.args.args]
-                    })
+                    symbols['functions'].append(self._python_function_symbol(node))
         
         except SyntaxError:
             pass
@@ -127,6 +129,92 @@ class DependencyParser:
             
         return symbols
     
+    MAX_SIGNATURE_PART_LEN = 80
+
+    @classmethod
+    def _unparse(cls, node, limit: int = None) -> str:
+        """Unparse an AST node to source, collapsing whitespace and truncating long output."""
+        if node is None:
+            return ""
+        try:
+            text = ast.unparse(node)
+        except Exception:
+            text = "..."
+        text = " ".join(text.split())
+        limit = limit or cls.MAX_SIGNATURE_PART_LEN
+        if len(text) > limit:
+            text = text[:limit - 1].rstrip() + "\u2026"
+        return text
+
+    @classmethod
+    def _format_arg(cls, arg: ast.arg, default=None, prefix: str = "") -> str:
+        text = prefix + arg.arg
+        if arg.annotation is not None:
+            text += f": {cls._unparse(arg.annotation)}"
+            if default is not None:
+                text += f" = {cls._unparse(default)}"
+        elif default is not None:
+            text += f"={cls._unparse(default)}"
+        return text
+
+    @classmethod
+    def _format_parameters(cls, args: ast.arguments) -> str:
+        """Render an ast.arguments node as a Python parameter list (without parens)."""
+        parts: List[str] = []
+        positional = list(args.posonlyargs) + list(args.args)
+        defaults = list(args.defaults)
+        # Defaults align with the tail of the combined positional parameters.
+        padded = [None] * (len(positional) - len(defaults)) + defaults
+        for index, arg in enumerate(positional):
+            parts.append(cls._format_arg(arg, padded[index]))
+            if args.posonlyargs and index == len(args.posonlyargs) - 1:
+                parts.append("/")
+        if args.vararg is not None:
+            parts.append(cls._format_arg(args.vararg, prefix="*"))
+        elif args.kwonlyargs:
+            parts.append("*")
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+            parts.append(cls._format_arg(arg, default))
+        if args.kwarg is not None:
+            parts.append(cls._format_arg(args.kwarg, prefix="**"))
+        return ", ".join(parts)
+
+    @classmethod
+    def _python_function_symbol(cls, node) -> Dict:
+        """Build the symbol dict for a FunctionDef/AsyncFunctionDef."""
+        is_async = isinstance(node, ast.AsyncFunctionDef)
+        returns = cls._unparse(node.returns) if node.returns is not None else ""
+        signature = f"{'async def' if is_async else 'def'} {node.name}({cls._format_parameters(node.args)})"
+        if returns:
+            signature += f" -> {returns}"
+        a = node.args
+        arg_names = [arg.arg for arg in list(a.posonlyargs) + list(a.args)]
+        if a.vararg is not None:
+            arg_names.append("*" + a.vararg.arg)
+        arg_names.extend(arg.arg for arg in a.kwonlyargs)
+        if a.kwarg is not None:
+            arg_names.append("**" + a.kwarg.arg)
+        return {
+            'name': node.name,
+            'docstring': ast.get_docstring(node) or "",
+            'args': arg_names,
+            'signature': signature,
+            'returns': returns,
+            'decorators': [cls._unparse(d) for d in node.decorator_list],
+            'is_async': is_async,
+        }
+
+    @staticmethod
+    def _js_params_after(content: str, pos: int, pattern) -> "str | None":
+        """Best-effort capture of a JS/TS parameter list starting at pos; None if not simple."""
+        match = pattern.match(content, pos)
+        if not match:
+            return None
+        params = " ".join(match.group(1).split())
+        if len(params) > 120:
+            return None
+        return params
+
     def resolve_local_imports(
         self,
         file_path: str,
@@ -289,4 +377,6 @@ class DependencyParser:
     JS_REQUIRE_RE = re.compile(r'require\(\s*[\'"]([^\'"]+)[\'"]\s*\)')
     JS_EXPORT_RE = re.compile(r'^\s*export\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)', re.MULTILINE)
     JS_CLASS_RE = re.compile(r'^\s*export\s+(?:default\s+)?class\s+([A-Za-z_]\w*)|^\s*class\s+([A-Za-z_]\w*)', re.MULTILINE)
+    JS_PARAMS_RE = re.compile(r'\s*(?:<[^()]*?>)?\s*\(([^()]*)\)')
+    JS_ARROW_PARAMS_RE = re.compile(r'([^()]*)\)')
     JS_FUNCTION_RE = re.compile(r'^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:async\s*)?\(', re.MULTILINE)

@@ -222,22 +222,25 @@ class ArtifactGenerator:
             for cls in classes:
                 if emitted >= self.MAX_SYMBOLS_PER_FILE:
                     break
-                content.append(f"- class `{cls.get('name', 'Unknown')}`")
+                cls_name = cls.get("name", "Unknown")
+                bases = cls.get("bases") or []
+                cls_label = f"{cls_name}({', '.join(bases)})" if bases else cls_name
+                content.append(f"- class `{cls_label}`{self._format_decorators(cls)}")
                 emitted += 1
                 for method in cls.get("methods", []):
                     if emitted >= self.MAX_SYMBOLS_PER_FILE:
                         break
-                    m_name = method.get("name", "unknown")
-                    m_args = ", ".join(method.get("args", []))
-                    content.append(f"  - `{m_name}({m_args})`")
+                    prefix = "async " if method.get("is_async") else ""
+                    content.append(
+                        f"  - {prefix}`{self._format_signature(method)}`{self._format_decorators(method)}"
+                    )
                     emitted += 1
 
             for func in functions:
                 if emitted >= self.MAX_SYMBOLS_PER_FILE:
                     break
-                name = func.get("name", "unknown")
-                args = ", ".join(func.get("args", []))
-                content.append(f"- fn `{name}({args})`")
+                kind = "async fn" if func.get("is_async") else "fn"
+                content.append(f"- {kind} `{self._format_signature(func)}`{self._format_decorators(func)}")
                 emitted += 1
 
             content.append("")
@@ -245,6 +248,24 @@ class ArtifactGenerator:
         with open(self.output_dir / "modules.md", "w") as f:
             f.write("\n".join(content))
             
+    @staticmethod
+    def _format_signature(symbol: Dict[str, Any]) -> str:
+        """Signature without the leading def/async def; falls back to name(args) for old caches."""
+        signature = symbol.get("signature")
+        if signature:
+            for keyword in ("async def ", "def "):
+                if signature.startswith(keyword):
+                    return signature[len(keyword):]
+            return signature
+        name = symbol.get("name", "unknown")
+        return f"{name}({', '.join(symbol.get('args', []))})"
+
+    @staticmethod
+    def _format_decorators(symbol: Dict[str, Any]) -> str:
+        """Inline decorator suffix, e.g. ' `@staticmethod`'; empty when none."""
+        decorators = symbol.get("decorators") or []
+        return "".join(f" `@{d}`" for d in decorators)
+
     def generate_hotspots(self, data: Dict[str, Any]):
         """Generate hotspots.md highlighting highly complex files and functions"""
         nodes = data.get("nodes", [])
@@ -318,12 +339,22 @@ class ArtifactGenerator:
             "# Agent Context",
             "## Snapshot",
             f"- Total files analyzed: {metrics.get('total_files', 0)}",
+        ]
+        if metrics.get("truncated"):
+            analyzed = metrics.get("files_analyzed")
+            if analyzed is None:
+                analyzed = metrics.get("total_files", 0)
+            content.append(
+                f"- Files analyzed: {analyzed} of {metrics.get('total_files_discovered', '?')} "
+                "(truncated by --max-files)"
+            )
+        content.extend([
             f"- Total LOC: {metrics.get('total_loc', 0)}",
             f"- Average complexity: {metrics.get('avg_complexity', 0):.2f}",
             f"- Dependency edges: {len(edges)}",
             "",
             "## Languages",
-        ]
+        ])
 
         if languages:
             for language, count in sorted(languages.items(), key=lambda item: item[1], reverse=True):

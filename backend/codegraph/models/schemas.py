@@ -41,6 +41,11 @@ class RepositoryMetrics(BaseModel):
     max_complexity: float
     languages: Dict[str, int]
     most_connected: List[str]
+    # Discovery accounting (defaults keep older caches loadable).
+    total_files_discovered: Optional[int] = Field(None, description="Eligible files found before any --max-files cap")
+    files_analyzed: Optional[int] = Field(None, description="Files selected for analysis after the cap")
+    truncated: bool = Field(False, description="True when --max-files dropped some eligible files")
+    max_files: Optional[int] = Field(None, description="The --max-files cap in effect (None = unlimited)")
 
 
 class AnalyzeResponse(BaseModel):
